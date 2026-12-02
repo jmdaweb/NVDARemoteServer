@@ -162,11 +162,55 @@ A docker-compose.yml file is also available. Navigate to the root directory of t
 
 ### Running on NixOS
 
-This repository is a [Nix flake](https://wiki.nixos.org/wiki/Flakes) which provides a package and a NixOS module. Flakes must be enabled on your system. Add the flake to the inputs of your system flake, import the module and enable the service. For example:
+You don't need to clone this repository or build anything by hand. You only have to add a few lines to your NixOS configuration and apply it. The server will then start automatically every time the computer boots.
+
+NixOS can be configured with or without [flakes](https://wiki.nixos.org/wiki/Flakes). Follow only one of the two methods below. If you don't know what a flake is, or there is no `flake.nix` file in your `/etc/nixos` directory, use the method without flakes.
+
+#### Method 1: without flakes
+
+You have to edit the file `/etc/nixos/configuration.nix`.
+
+1. Open the file as root. For example: `sudo nano /etc/nixos/configuration.nix`
+2. Find the `imports` list near the beginning of the file, and add the line which starts with `"${builtins.fetchTarball` inside it. Don't remove the lines which are already there:
+
+```nix
+  imports = [
+    ./hardware-configuration.nix
+    "${builtins.fetchTarball "https://github.com/jmdaweb/NVDARemoteServer/archive/master.tar.gz"}/nix/module.nix"
+  ];
+```
+
+3. Add the following lines before the last `}` of the file:
+
+```nix
+  services.nvda-remote-server = {
+    enable = true;
+    openFirewall = true;
+  };
+```
+
+4. Save the file. In nano, press control+o, enter, and control+x.
+5. Apply the new configuration: `sudo nixos-rebuild switch`
+
+That's all, the server is running.
+
+To update the server to the latest version, run `sudo nixos-rebuild switch --option tarball-ttl 0`
+
+#### Method 2: with flakes
+
+You have to edit the files `/etc/nixos/flake.nix` and `/etc/nixos/configuration.nix`.
+
+1. If you already use flakes, skip to step 3. Otherwise, open `/etc/nixos/configuration.nix` as root, add the following line before the last `}`, save the file and run `sudo nixos-rebuild switch`:
+
+```nix
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+```
+
+2. Create the file `/etc/nixos/flake.nix`, for example with `sudo nano /etc/nixos/flake.nix`, and paste the following content. Replace `26.05` with your NixOS version (run `nixos-version` to know it), and `myserver` with the name of your computer (run `hostname` to know it):
 
 ```nix
 {
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   inputs.nvda-remote-server = {
     url = "github:jmdaweb/NVDARemoteServer";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -177,30 +221,68 @@ This repository is a [Nix flake](https://wiki.nixos.org/wiki/Flakes) which provi
       modules = [
         ./configuration.nix
         nvda-remote-server.nixosModules.default
-        {
-          services.nvda-remote-server = {
-            enable = true;
-            openFirewall = true;
-          };
-        }
       ];
     };
   };
 }
 ```
 
-Then apply the configuration with `sudo nixos-rebuild switch --flake .#myserver`.
+3. If you already had a `flake.nix` file, don't replace it. Add the `inputs.nvda-remote-server` block to your inputs, add `nvda-remote-server` to the arguments of `outputs`, and add `nvda-remote-server.nixosModules.default` to your `modules` list.
+4. Open `/etc/nixos/configuration.nix` and add the following lines before the last `}`:
 
-That's all you need. The service starts at boot, and a self-signed certificate is generated the first time it runs, so the default certificate included in this repository is never used.
+```nix
+  services.nvda-remote-server = {
+    enable = true;
+    openFirewall = true;
+  };
+```
+
+5. If `/etc/nixos` is a git repository, run `sudo git -C /etc/nixos add flake.nix`. Flakes ignore files which git doesn't know about.
+6. Apply the new configuration, replacing `myserver` with the name you wrote in `flake.nix`: `sudo nixos-rebuild switch --flake /etc/nixos#myserver`
+
+To update the server to the latest version, run `sudo nix flake update nvda-remote-server --flake /etc/nixos` and apply the configuration again.
+
+#### Checking that the server works
+
+Run `systemctl status nvda-remote-server`. You should see `active (running)`. Press q to exit.
+
+Then, in NVDA Remote, connect to the IP address or domain name of your computer, using port 6837. A self-signed certificate is generated the first time the server runs, so the default certificate included in this repository is never used. NVDA will ask you whether you trust this new certificate.
+
+If your computer is behind a router and you want to connect from outside your network, forward the tcp port 6837 on the router.
+
+#### Starting and stopping the server
+
+To stop the server, run `sudo systemctl stop nvda-remote-server`. To start it again, run `sudo systemctl start nvda-remote-server`. To restart it, run `sudo systemctl restart nvda-remote-server`.
+
+A stopped server will start again on the next boot. If you don't want that, change `enable = true;` to `enable = false;` and apply the configuration again.
+
+#### Changing the settings
+
+On NixOS, don't create or edit `/etc/NVDARemoteServer.conf`. Write your settings in `/etc/nixos/configuration.nix` and apply the configuration again. For example, to change the port and display a message of the day:
+
+```nix
+  services.nvda-remote-server = {
+    enable = true;
+    openFirewall = true;
+    settings = {
+      port = 443;
+      motd = "Welcome to my relay server";
+    };
+  };
+```
 
 The following options are available:
 
-* `services.nvda-remote-server.enable`: enable the server.
-* `services.nvda-remote-server.openFirewall`: open the server ports in the NixOS firewall. Disabled by default.
-* `services.nvda-remote-server.settings`: contents of the configuration file explained below. For example: `settings = { port = 443; motd = "Welcome to my relay server"; };`. `port6` defaults to the value of `port`, and `loglevel` defaults to 1.
-* `services.nvda-remote-server.certificateFile` and `services.nvda-remote-server.keyFile`: use your own certificate instead of the generated one. Write the paths as strings (between quotes), so the private key is not copied into the Nix store. `keyFile` is not needed if the certificate file also contains the private key. Use these options instead of the `certfile` and `keyfile` settings.
+* `enable`: set it to `true` to run the server.
+* `openFirewall`: set it to `true` to open the server ports in the NixOS firewall. Disabled by default.
+* `settings`: any setting of the configuration file explained below. `port6` defaults to the value of `port`, and `loglevel` defaults to 1.
+* `certificateFile` and `keyFile`: use your own certificate instead of the generated one. Write the paths between quotes, so the private key is not copied into the Nix store, which any user can read. `keyFile` is not needed if the certificate file also contains the private key. Use these options instead of the `certfile` and `keyfile` settings.
 
-The service is called `nvda-remote-server`. Manage it with systemctl, for example: `sudo systemctl restart nvda-remote-server`.
+#### Uninstalling
+
+1. Remove the lines you added to `configuration.nix` and, if you used flakes, to `flake.nix`.
+2. Apply the configuration again with `sudo nixos-rebuild switch` (add `--flake /etc/nixos#myserver` if you use flakes).
+3. If you also want to delete the generated certificate, run `sudo rm -rf /var/lib/private/nvda-remote-server`
 
 ### Running with Nix on other systems
 
