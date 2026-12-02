@@ -160,6 +160,54 @@ Run this command to remove the container. It must be stopped first:
 
 A docker-compose.yml file is also available. Navigate to the root directory of this repository, and run `docker compose up -d` to start the service and `docker compose down` to stop it. Remember creating the data directory and assigning the required ownership!
 
+### Running on NixOS
+
+This repository is a [Nix flake](https://wiki.nixos.org/wiki/Flakes) which provides a package and a NixOS module. Flakes must be enabled on your system. Add the flake to the inputs of your system flake, import the module and enable the service. For example:
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.nvda-remote-server = {
+    url = "github:jmdaweb/NVDARemoteServer";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { nixpkgs, nvda-remote-server, ... }: {
+    nixosConfigurations.myserver = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        nvda-remote-server.nixosModules.default
+        {
+          services.nvda-remote-server = {
+            enable = true;
+            openFirewall = true;
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+Then apply the configuration with `sudo nixos-rebuild switch --flake .#myserver`.
+
+That's all you need. The service starts at boot, and a self-signed certificate is generated the first time it runs, so the default certificate included in this repository is never used.
+
+The following options are available:
+
+* `services.nvda-remote-server.enable`: enable the server.
+* `services.nvda-remote-server.openFirewall`: open the server ports in the NixOS firewall. Disabled by default.
+* `services.nvda-remote-server.settings`: contents of the configuration file explained below. For example: `settings = { port = 443; motd = "Welcome to my relay server"; };`. `port6` defaults to the value of `port`, and `loglevel` defaults to 1.
+* `services.nvda-remote-server.certificateFile` and `services.nvda-remote-server.keyFile`: use your own certificate instead of the generated one. Write the paths as strings (between quotes), so the private key is not copied into the Nix store. `keyFile` is not needed if the certificate file also contains the private key. Use these options instead of the `certfile` and `keyfile` settings.
+
+The service is called `nvda-remote-server`. Manage it with systemctl, for example: `sudo systemctl restart nvda-remote-server`.
+
+### Running with Nix on other systems
+
+If you have Nix installed on another Linux distribution, you can run the server without installing it. This method does not create a certificate or a system service, so you must provide your own certificate (see below):
+
+`nix run github:jmdaweb/NVDARemoteServer -- debug --certfile=/path/to/server.pem`
+
 ## Log files
 
 Do you run the server in production mode and it suddenly is stopped? Now you can look at the following files:
@@ -173,6 +221,8 @@ On Windows: NVDARemoteServer.log is located inside the program folder.
 On a Docker container: run `docker logs containername`. For example: `docker logs my_nvda_remote`
 
 Read the Docker documentation to see all available commands.
+
+On NixOS: run `journalctl -u nvda-remote-server`
 
 ## Creating your own self-signed certificate
 
@@ -191,6 +241,10 @@ On Windows, a pre-built OpenSSL version is included in the server directory. You
 If your server is running inside a Docker container, you can run a command similar to the following:
 
 `docker exec -t -i my_nvda_remote NVDARemoteCertificate`
+
+The NixOS module generates a certificate on its own, so you don't need this script there. To create one for `nix run`, you can use OpenSSL:
+
+`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -days 3650 -subj "/CN=NVDARemoteServer" -keyout server.pem -out server.crt && cat server.crt >> server.pem && rm server.crt && chmod 600 server.pem`
 
 ## Configuration file and extra commandline options
 
@@ -224,6 +278,16 @@ You can use your Let's Encrypt certificate with this server. However, the server
 
 1. Copy privkey.pem and fullchain.pem to a readable location. Then, edit the configuration file and update the certfile and keyfile settings. You can follow this procedure also in Docker containers by copying certificate and private key to the data volume.
 2. Use the provided Let's Encrypt sample hook. Edit the `NVDARemoteCertificate-letsencrypt` file, update the domain name, make it executable, and place it in `/etc/letsencrypt/renewal-hooks/post`. No extra steps are required. The certificate will be available for the server immediately after each renewal.
+
+On NixOS, if you obtain the certificate with `security.acme`, point the module to it and restart the service after each renewal:
+
+```nix
+services.nvda-remote-server = {
+  certificateFile = "/var/lib/acme/example.org/fullchain.pem";
+  keyFile = "/var/lib/acme/example.org/key.pem";
+};
+security.acme.certs."example.org".reloadServices = [ "nvda-remote-server.service" ];
+```
 
 ## Known problems
 
