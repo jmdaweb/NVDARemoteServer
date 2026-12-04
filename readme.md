@@ -160,6 +160,136 @@ Run this command to remove the container. It must be stopped first:
 
 A docker-compose.yml file is also available. Navigate to the root directory of this repository, and run `docker compose up -d` to start the service and `docker compose down` to stop it. Remember creating the data directory and assigning the required ownership!
 
+### Running on NixOS
+
+You don't need to clone this repository or build anything by hand. You only have to add a few lines to your NixOS configuration and apply it. The server will then start automatically every time the computer boots.
+
+NixOS can be configured with or without [flakes](https://wiki.nixos.org/wiki/Flakes). Follow only one of the two methods below. If you don't know what a flake is, or there is no `flake.nix` file in your `/etc/nixos` directory, use the method without flakes.
+
+#### Method 1: without flakes
+
+You have to edit the file `/etc/nixos/configuration.nix`.
+
+1. Open the file as root. For example: `sudo nano /etc/nixos/configuration.nix`
+2. Find the `imports` list near the beginning of the file, and add the line which starts with `"${builtins.fetchTarball` inside it. Don't remove the lines which are already there:
+
+```nix
+  imports = [
+    ./hardware-configuration.nix
+    "${builtins.fetchTarball "https://github.com/jmdaweb/NVDARemoteServer/archive/master.tar.gz"}/nix/module.nix"
+  ];
+```
+
+3. Add the following lines before the last `}` of the file:
+
+```nix
+  services.nvda-remote-server = {
+    enable = true;
+    openFirewall = true;
+  };
+```
+
+4. Save the file. In nano, press control+o, enter, and control+x.
+5. Apply the new configuration: `sudo nixos-rebuild switch`
+
+That's all, the server is running.
+
+To update the server to the latest version, run `sudo nixos-rebuild switch --option tarball-ttl 0`
+
+#### Method 2: with flakes
+
+You have to edit the files `/etc/nixos/flake.nix` and `/etc/nixos/configuration.nix`.
+
+1. If you already use flakes, skip to step 3. Otherwise, open `/etc/nixos/configuration.nix` as root, add the following line before the last `}`, save the file and run `sudo nixos-rebuild switch`:
+
+```nix
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+```
+
+2. Create the file `/etc/nixos/flake.nix`, for example with `sudo nano /etc/nixos/flake.nix`, and paste the following content. Replace `26.05` with your NixOS version (run `nixos-version` to know it), and `myserver` with the name of your computer (run `hostname` to know it):
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  inputs.nvda-remote-server = {
+    url = "github:jmdaweb/NVDARemoteServer";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { nixpkgs, nvda-remote-server, ... }: {
+    nixosConfigurations.myserver = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        nvda-remote-server.nixosModules.default
+      ];
+    };
+  };
+}
+```
+
+3. If you already had a `flake.nix` file, don't replace it. Add the `inputs.nvda-remote-server` block to your inputs, add `nvda-remote-server` to the arguments of `outputs`, and add `nvda-remote-server.nixosModules.default` to your `modules` list.
+4. Open `/etc/nixos/configuration.nix` and add the following lines before the last `}`:
+
+```nix
+  services.nvda-remote-server = {
+    enable = true;
+    openFirewall = true;
+  };
+```
+
+5. If `/etc/nixos` is a git repository, run `sudo git -C /etc/nixos add flake.nix`. Flakes ignore files which git doesn't know about.
+6. Apply the new configuration, replacing `myserver` with the name you wrote in `flake.nix`: `sudo nixos-rebuild switch --flake /etc/nixos#myserver`
+
+To update the server to the latest version, run `sudo nix flake update nvda-remote-server --flake /etc/nixos` and apply the configuration again.
+
+#### Checking that the server works
+
+Run `systemctl status nvda-remote-server`. You should see `active (running)`. Press q to exit.
+
+Then, in NVDA Remote, connect to the IP address or domain name of your computer, using port 6837. A self-signed certificate is generated the first time the server runs, so the default certificate included in this repository is never used. NVDA will ask you whether you trust this new certificate.
+
+If your computer is behind a router and you want to connect from outside your network, forward the tcp port 6837 on the router.
+
+#### Starting and stopping the server
+
+To stop the server, run `sudo systemctl stop nvda-remote-server`. To start it again, run `sudo systemctl start nvda-remote-server`. To restart it, run `sudo systemctl restart nvda-remote-server`.
+
+A stopped server will start again on the next boot. If you don't want that, change `enable = true;` to `enable = false;` and apply the configuration again.
+
+#### Changing the settings
+
+On NixOS, don't create or edit `/etc/NVDARemoteServer.conf`. Write your settings in `/etc/nixos/configuration.nix` and apply the configuration again. For example, to change the port and display a message of the day:
+
+```nix
+  services.nvda-remote-server = {
+    enable = true;
+    openFirewall = true;
+    settings = {
+      port = 443;
+      motd = "Welcome to my relay server";
+    };
+  };
+```
+
+The following options are available:
+
+* `enable`: set it to `true` to run the server.
+* `openFirewall`: set it to `true` to open the server ports in the NixOS firewall. Disabled by default.
+* `settings`: any setting of the configuration file explained below. `port6` defaults to the value of `port`, and `loglevel` defaults to 1.
+* `certificateFile` and `keyFile`: use your own certificate instead of the generated one. Write the paths between quotes, so the private key is not copied into the Nix store, which any user can read. `keyFile` is not needed if the certificate file also contains the private key. Use these options instead of the `certfile` and `keyfile` settings.
+
+#### Uninstalling
+
+1. Remove the lines you added to `configuration.nix` and, if you used flakes, to `flake.nix`.
+2. Apply the configuration again with `sudo nixos-rebuild switch` (add `--flake /etc/nixos#myserver` if you use flakes).
+3. If you also want to delete the generated certificate, run `sudo rm -rf /var/lib/private/nvda-remote-server`
+
+### Running with Nix on other systems
+
+If you have Nix installed on another Linux distribution, you can run the server without installing it. This method does not create a certificate or a system service, so you must provide your own certificate (see below):
+
+`nix run github:jmdaweb/NVDARemoteServer -- debug --certfile=/path/to/server.pem`
+
 ## Log files
 
 Do you run the server in production mode and it suddenly is stopped? Now you can look at the following files:
@@ -173,6 +303,8 @@ On Windows: NVDARemoteServer.log is located inside the program folder.
 On a Docker container: run `docker logs containername`. For example: `docker logs my_nvda_remote`
 
 Read the Docker documentation to see all available commands.
+
+On NixOS: run `journalctl -u nvda-remote-server`
 
 ## Creating your own self-signed certificate
 
@@ -191,6 +323,10 @@ On Windows, a pre-built OpenSSL version is included in the server directory. You
 If your server is running inside a Docker container, you can run a command similar to the following:
 
 `docker exec -t -i my_nvda_remote NVDARemoteCertificate`
+
+The NixOS module generates a certificate on its own, so you don't need this script there. To create one for `nix run`, you can use OpenSSL:
+
+`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -days 3650 -subj "/CN=NVDARemoteServer" -keyout server.pem -out server.crt && cat server.crt >> server.pem && rm server.crt && chmod 600 server.pem`
 
 ## Configuration file and extra commandline options
 
@@ -224,6 +360,16 @@ You can use your Let's Encrypt certificate with this server. However, the server
 
 1. Copy privkey.pem and fullchain.pem to a readable location. Then, edit the configuration file and update the certfile and keyfile settings. You can follow this procedure also in Docker containers by copying certificate and private key to the data volume.
 2. Use the provided Let's Encrypt sample hook. Edit the `NVDARemoteCertificate-letsencrypt` file, update the domain name, make it executable, and place it in `/etc/letsencrypt/renewal-hooks/post`. No extra steps are required. The certificate will be available for the server immediately after each renewal.
+
+On NixOS, if you obtain the certificate with `security.acme`, point the module to it and restart the service after each renewal:
+
+```nix
+services.nvda-remote-server = {
+  certificateFile = "/var/lib/acme/example.org/fullchain.pem";
+  keyFile = "/var/lib/acme/example.org/key.pem";
+};
+security.acme.certs."example.org".reloadServices = [ "nvda-remote-server.service" ];
+```
 
 ## Known problems
 
