@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 import platform
 import sys
-import codecs
 import os
 # global variables
 configfile = None
@@ -87,10 +86,8 @@ def parseArguments():
 
 def readConfig():
 	options = {}
-	f = codecs.open(configfile, "r", "utf-8")
-	content = f.read()
-	f.close()
-	lines = content.split("\n")
+	with open(configfile, encoding="utf-8") as f:
+		lines = f.read().split("\n")
 	for line in lines:
 		if line.startswith("#") or line == "":
 			continue
