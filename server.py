@@ -1,61 +1,32 @@
-# -*- coding: utf-8 -*-
-import sys
+import gc
+import json
 import os
+import platform
+import secrets
 import selectors
 import socket
 import ssl
-import json
-import time
-import random
-import platform
-import codecs
-import struct
-from threading import Thread, Lock, Event
-import gc
-from time import sleep
-import options
-import errno
-import traceback
 import string
-from queue import Queue
-if sys.version_info.minor >= 11:
-	context = None
-	def wrap_socket(sock, keyfile=None, certfile=None, server_side=False, cert_reqs=ssl.CERT_NONE, ssl_version=ssl.PROTOCOL_TLS_SERVER, ca_certs=None, do_handshake_on_connect=True, suppress_ragged_eofs=True, ciphers=None):
-		global context
-		if not context:
-			context = ssl.SSLContext(ssl_version)
-			context.verify_mode = cert_reqs
-			context.load_cert_chain(certfile, keyfile)
-		return context.wrap_socket(sock=sock, server_side=server_side, do_handshake_on_connect=do_handshake_on_connect, suppress_ragged_eofs=suppress_ragged_eofs)
-else:
-	wrap_socket = ssl.wrap_socket
+import struct
+import sys
+import time
+import traceback
+from functools import cached_property
+from itertools import count
+from queue import Empty, Queue
+from threading import Event, Lock, Thread
+from time import sleep
+
+import options
+
 debug = False
 stop = False
 logfile = None
 loggerThread = None
 serverThread = None
-if hasattr(time, 'monotonic'):
-	time.time = time.monotonic
 system = platform.system()
 if system == 'Linux':
 	import resource
-
-class IDGenerator(object):
-	"""Generator of client and channel ids.
-	"""
-	def __init__(self):
-		self.value = 0
-		self._lock = Lock()
-
-
-	def next(self):
-		"""Increment the counter and return its next value, for use as an id.
-		"""
-		with self._lock:
-			self.value += 1
-			# self.value becomes volatile when this block is done, so keep the value we just made.
-			val = self.value
-		return val
 
 
 def printError():
@@ -93,27 +64,26 @@ def sighandler(signum, frame):
 
 class LoggerThread(Thread):
 	def __init__(self):
-		super(LoggerThread, self).__init__()
-		self.daemon = True
+		super().__init__(daemon=True)
 		self.log = None
 		try:
 			if not debug:
-				self.log = codecs.open(logfile, "w", "utf-8")
+				self.log = open(logfile, "w", encoding="utf-8", newline="\n")
 				sys.stdout = self.log
 				sys.stderr = self.log
 			print("Logging system initialized.")
-		except:
+		except Exception:
 			print("Error opening NVDARemoteServer.log. Incorrect permissions or read only environment.")
 			self.printError(sys.exc_info())
 		self.running = True
-		self.queue = Queue(0)
+		self.queue = Queue()
 
 	def run(self):
 		while self.running or not self.queue.empty():
 			try:
-				item = self.queue.get(True, 10)
+				item = self.queue.get(timeout=10)
 				self.queue.task_done()
-			except:
+			except Empty:
 				continue
 			try:
 				print(time.asctime())
@@ -122,20 +92,19 @@ class LoggerThread(Thread):
 				elif isinstance(item, tuple):
 					self.printError(item)
 				sys.stdout.flush()
-			except:
+			except Exception:
 				self.printError(sys.exc_info())
 		print("Closing logger thread...")
 		try:
 			if self.log is not None:
 				self.log.close()
-		except:
+		except OSError:
 			self.printError(sys.exc_info())
 
 	def printError(self, item):
 		try:
-			exc, type, trace = item
-			traceback.print_exception(exc, type, trace)
-		except:
+			traceback.print_exception(*item)
+		except Exception:
 			print("Can't print all stack trace, text encoding error")
 		finally:
 			sys.stdout.flush()
@@ -144,8 +113,7 @@ class LoggerThread(Thread):
 
 class baseServer(Thread):
 	def __init__(self):
-		super(baseServer, self).__init__()
-		self.daemon = True
+		super().__init__(daemon=True)
 		self.clients = {}
 		self.client_sockets = []
 		self.clients_lock = Lock()
@@ -154,42 +122,37 @@ class baseServer(Thread):
 		self.sel = selectors.DefaultSelector()
 
 	def add_client(self, client):
-		self.clients_lock.acquire()
-		self.clients[client.id] = client
-		self.client_sockets.append(client.socket)
-		self.sel.register(client.socket, selectors.EVENT_READ | selectors.EVENT_WRITE)
-		self.clients_lock.release()
+		with self.clients_lock:
+			self.clients[client.id] = client
+			self.client_sockets.append(client.socket)
+			self.sel.register(client.socket, selectors.EVENT_READ | selectors.EVENT_WRITE)
 
 	def remove_client(self, client):
-		self.clients_lock.acquire()
-		self.client_sockets.remove(client.socket)
-		self.sel.unregister(client.socket)
-		del self.clients[client.id]
-		self.clients_lock.release()
+		with self.clients_lock:
+			self.client_sockets.remove(client.socket)
+			self.sel.unregister(client.socket)
+			del self.clients[client.id]
 
 	def client_disconnected(self, client):
-		printDebugMessage("Client " + str(client.id) + " has disconnected.", 2)
+		printDebugMessage(f"Client {client.id} has disconnected.", 2)
 		if client.password != "":
-			printDebugMessage("Sending notification to other clients about client " + str(client.id), 2)
+			printDebugMessage(f"Sending notification to other clients about client {client.id}", 2)
 			client.send_to_others(type='client_left', user_id=client.id, client=client.as_dict())
 		self.remove_client(client)
-		printDebugMessage("Client " + str(client.id) + " removed.", 2)
+		printDebugMessage(f"Client {client.id} removed.", 2)
 
 	def searchId(self, socket):
-		id = 0
-		self.clients_lock.acquire()
-		for c in self.clients.values():
-			if socket == c.socket:
-				id = c.id
-				break
-		self.clients_lock.release()
-		return id
+		with self.clients_lock:
+			for client in self.clients.values():
+				if socket == client.socket:
+					return client.id
+		return 0
 
 
 class Server(baseServer):
 
 	def __init__(self):
-		super(Server, self).__init__()
+		super().__init__()
 		self.port = options.port
 		self.port6 = options.port6
 		self.bind_host = options.interface
@@ -198,6 +161,12 @@ class Server(baseServer):
 		self.ping_time = options.ping_time
 		self.sel.register(close_listener, selectors.EVENT_READ)
 		printDebugMessage("Initialized instance variables", 2)
+
+	@cached_property
+	def ssl_context(self):
+		context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+		context.load_cert_chain(options.certfile, options.keyfile)
+		return context
 
 	def createServerSocket(self, port, port6, bind_host, bind_host6):
 		self.server_sockets = []
@@ -214,8 +183,8 @@ class Server(baseServer):
 				server_socket6.listen(5)
 				self.server_sockets.append(server_socket6)
 				self.sel.register(server_socket6, selectors.EVENT_READ)
-				printDebugMessage("IPV6 socket has started listening on port " + str(self.port6), 0)
-			except:
+				printDebugMessage(f"IPV6 socket has started listening on port {self.port6}", 0)
+			except Exception:
 				if server_socket6 is not None:
 					server_socket6.close()
 					server_socket6 = None
@@ -232,71 +201,71 @@ class Server(baseServer):
 			server_socket.listen(5)
 			self.server_sockets.append(server_socket)
 			self.sel.register(server_socket, selectors.EVENT_READ)
-			printDebugMessage("IPV4 socket has started listening on port " + str(self.port), 0)
-		except:
+			printDebugMessage(f"IPV4 socket has started listening on port {self.port}", 0)
+		except Exception:
 			if server_socket is not None:
 				server_socket.close()
 				server_socket = None
 			printDebugMessage("IPV4 socket cannot process incoming connections with the specified configuration. In most situations, this means IPV6 socket will process incoming IPV4 connections, so you can ignore this message.", 0)
-		if self.server_sockets == []:
+		if not self.server_sockets:
 			raise RuntimeError("There are no listening sockets. The server will be stopped") # If there are no sockets in the list, stop the server
 
 	def run(self):
 		self.createServerSocket(self.port, self.port6, self.bind_host, self.bind_host6)
 		self.running = True
-		self.last_ping_time = time.time()
+		self.last_ping_time = time.monotonic()
 		printDebugMessage("NVDA Remote Server is ready.", 0)
-		printDebugMessage("The server is running with pid " + str(os.getpid()), 0)
+		printDebugMessage(f"The server is running with pid {os.getpid()}", 0)
 		printDebugMessage("Server configuration: ", 0)
-		printDebugMessage("Configuration file: "+str(options.configfile), 0)
-		printDebugMessage("Listening interface: "+str(options.interface), 0)
-		printDebugMessage("Listening interface for IPV6: "+str(options.interface6), 0)
-		printDebugMessage("Port: "+str(options.port), 0)
-		printDebugMessage("Port for IPV6: "+str(options.port6), 0)
-		printDebugMessage("Log file: "+str(options.logfile), 0)
-		printDebugMessage("Log level: "+str(options.loglevel), 0)
-		printDebugMessage("Pid file: "+str(options.pidfile), 0)
-		printDebugMessage("Certificate file: "+str(options.certfile), 0)
-		printDebugMessage("Private key file: "+str(options.keyfile), 0)
-		printDebugMessage("Message of the day: "+str(options.motd), 0)
-		printDebugMessage("Always display message of the day: "+str(options.motd_force_display), 0)
-		printDebugMessage("Include tracebacks when logging errors: "+str(options.includeTracebacks), 0)
-		printDebugMessage("Maximum allowed length for messages: "+str(options.allowedMessageLength), 0)
-		printDebugMessage("Connection timeout (in seconds): "+str(options.timeout), 0)
-		printDebugMessage("Ping interval for clients (in seconds): "+str(options.ping_time), 0)
+		printDebugMessage(f"Configuration file: {options.configfile}", 0)
+		printDebugMessage(f"Listening interface: {options.interface}", 0)
+		printDebugMessage(f"Listening interface for IPV6: {options.interface6}", 0)
+		printDebugMessage(f"Port: {options.port}", 0)
+		printDebugMessage(f"Port for IPV6: {options.port6}", 0)
+		printDebugMessage(f"Log file: {options.logfile}", 0)
+		printDebugMessage(f"Log level: {options.loglevel}", 0)
+		printDebugMessage(f"Pid file: {options.pidfile}", 0)
+		printDebugMessage(f"Certificate file: {options.certfile}", 0)
+		printDebugMessage(f"Private key file: {options.keyfile}", 0)
+		printDebugMessage(f"Message of the day: {options.motd}", 0)
+		printDebugMessage(f"Always display message of the day: {options.motd_force_display}", 0)
+		printDebugMessage(f"Include tracebacks when logging errors: {options.includeTracebacks}", 0)
+		printDebugMessage(f"Maximum allowed length for messages: {options.allowedMessageLength}", 0)
+		printDebugMessage(f"Connection timeout (in seconds): {options.timeout}", 0)
+		printDebugMessage(f"Ping interval for clients (in seconds): {options.ping_time}", 0)
 		try:
 			while self.running:
 				self.evt.set()
 				try:
 					sleep(0.01)
 					events = self.sel.select(60)
-				except:
+				except Exception:
 					printError()
+					continue
 				if not self.running:
 					printDebugMessage("Shutting down server...", 2)
 					break
 				for sock, event in events:
 					if sock.fileobj in self.server_sockets:
-						th = Thread(target=self.accept_new_connection, args=[sock.fileobj])
-						th.daemon = True
+						th = Thread(target=self.accept_new_connection, args=(sock.fileobj,), daemon=True)
 						th.start()
 						continue
 					id = self.searchId(sock.fileobj)
 					if id != 0:
-						if event==selectors.EVENT_WRITE or event==selectors.EVENT_READ|selectors.EVENT_WRITE:
+						if event & selectors.EVENT_WRITE:
 							try:
 								self.clients[id].confirmSend()
 								if self.clients[id].canClose:
 									self.clients[id].close()
 							except KeyError:
 								continue
-						if event==selectors.EVENT_READ or event==selectors.EVENT_READ|selectors.EVENT_WRITE:
+						if event & selectors.EVENT_READ:
 							try:
 								self.clients[id].handle_data()
 							except KeyError:
 								continue
 						self.evt.set()
-				if time.time() - self.last_ping_time >= self.ping_time:
+				if time.monotonic() - self.last_ping_time >= self.ping_time:
 					for client in list(self.clients.values()):
 						try:
 							client.close()
@@ -307,25 +276,25 @@ class Server(baseServer):
 							channel.ping()
 						except KeyError:
 							continue
-					self.last_ping_time = time.time()
+					self.last_ping_time = time.monotonic()
 			self.close()
-		except:
+		except Exception:
 			printError()
 
 	def accept_new_connection(self, srv_sock):
 		try:
 			client_sock, addr = srv_sock.accept()
-			printDebugMessage("New incoming connection from address " + addr[0] + ", port " + str(addr[1]), 1)
-		except:
+			printDebugMessage(f"New incoming connection from address {addr[0]}, port {addr[1]}", 1)
+		except OSError:
 			printDebugMessage("Error while accepting a new connection.", 0)
 			printError()
 			return
 		try:
 			client_sock.settimeout(options.timeout)
-			client_sock = wrap_socket(client_sock, keyfile=options.keyfile, certfile=options.certfile, server_side=True)
+			client_sock = self.ssl_context.wrap_socket(client_sock, server_side=True)
 			client_sock.settimeout(None)
 			printDebugMessage("Enabled ssl for client socket.", 2)
-		except:
+		except Exception:
 			printDebugMessage("SSL negotiation failed.", 2)
 			printError()
 			client_sock.close()
@@ -337,7 +306,7 @@ class Server(baseServer):
 			client_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack('LL', 60, 0))
 		client = Client(server=self, socket=client_sock, address=addr)
 		self.add_client(client)
-		printDebugMessage("Added client " +str(client.id) +", address " + addr[0] + ", port " + str(addr[1]), 2)
+		printDebugMessage(f"Added client {client.id}, address {addr[0]}, port {addr[1]}", 2)
 
 	def close(self):
 		self.running = False
@@ -359,7 +328,7 @@ class Server(baseServer):
 		for s in self.server_sockets:
 			try:
 				s.shutdown(socket.SHUT_RDWR)
-			except:
+			except OSError:
 				printError()
 			self.sel.unregister(s)
 			s.close()
@@ -368,13 +337,14 @@ class Server(baseServer):
 
 
 class Channel(baseServer):
-	idgen = IDGenerator()
+	idgen = count(1)
+
 	def __init__(self, server, password):
-		super(Channel, self).__init__()
+		super().__init__()
 		self.server = server
 		self.password = password
-		self.id = self.idgen.next()
-		printDebugMessage("Created channel " +str(self.id), 3)
+		self.id = next(self.idgen)
+		printDebugMessage(f"Created channel {self.id}", 3)
 		self.evt.set()
 		self.checkThread = CheckThread(self)
 		self.sel.register(close_listener, selectors.EVENT_READ)
@@ -382,28 +352,29 @@ class Channel(baseServer):
 	def run(self):
 		self.running = True
 		self.checkThread.start()
-		while self.running and len(list(self.clients.values())) > 0:
+		while self.running and self.clients:
 			self.evt.set()
 			try:
 				sleep(0.01)  # Prevent 100% cpu usage when there's at least one writeable socket
 				events = self.sel.select(60)
-			except:
+			except Exception:
 				printError()
+				continue
 			for sock, event in events:
 				id = self.searchId(sock.fileobj)
 				if id != 0:
-					if event==selectors.EVENT_WRITE or event==selectors.EVENT_READ|selectors.EVENT_WRITE:
+					if event & selectors.EVENT_WRITE:
 						try:
 							self.clients[id].confirmSend()
 						except KeyError:
 							continue
-					if event==selectors.EVENT_READ or event==selectors.EVENT_READ|selectors.EVENT_WRITE:
+					if event & selectors.EVENT_READ:
 						try:
 							self.clients[id].handle_data()
 						except KeyError:
 							continue
 				self.evt.set()
-		printDebugMessage("Terminating channel " + str(self.id), 3)
+		printDebugMessage(f"Terminating channel {self.id}", 3)
 		self.terminate()
 		self.checkThread.running = False
 		self.evt.set()
@@ -429,8 +400,7 @@ class Channel(baseServer):
 
 class CheckThread(Thread):
 	def __init__(self, channel):
-		super(CheckThread, self).__init__()
-		self.daemon = True
+		super().__init__(daemon=True)
 		self.channel = channel
 		self.server = channel.server
 		self.timeout = 30
@@ -439,23 +409,20 @@ class CheckThread(Thread):
 	def run(self):
 		self.running = True
 		while self.running:
-			try:
-				sleep(1)
-			except:
-				pass
+			sleep(1)
 			self.channel.evt.wait(self.timeout)
 			if not self.channel.evt.is_set():
 				# The channel is blocked, we need to close it
-				printDebugMessage("Channel " + str(self.channel.id) + " is blocked. Stopping thread...", 3)
+				printDebugMessage(f"Channel {self.channel.id} is blocked. Stopping thread...", 3)
 				self.channel.terminate()
 				del self.server.channels[self.channel.password]
 			else:
 				self.channel.evt.clear()
-		printDebugMessage("Checker thread for channel " + str(self.channel.id) + " has finished", 3)
+		printDebugMessage(f"Checker thread for channel {self.channel.id} has finished", 3)
 
 
-class Client(object):
-	idgen = IDGenerator()
+class Client:
+	idgen = count(1)
 
 	def __init__(self, server, socket, address):
 		self.server = server
@@ -464,29 +431,28 @@ class Client(object):
 		self.buffer = ""
 		self.buffer2 = ""
 		self.password = ""
-		self.id = self.idgen.next()
+		self.id = next(self.idgen)
 		self.connection_type = None
 		self.protocol_version = 1
 		self.sendLock = Lock()
 		self.canClose = False
 
 	def handle_data(self):
-		sock_data = ''
 		try:
-			sock_data = self.socket.recv(16384).decode()
-		except:
-			printDebugMessage("Socket error in client " + str(self.id) + " while receiving data", 0)
+			sock_data = self.socket.recv(16384).decode("utf-8")
+		except (OSError, ValueError):
+			printDebugMessage(f"Socket error in client {self.id} while receiving data", 0)
 			printError()
 			self.close()
 			return
 		self.server.evt.set()
 		if sock_data == '':  # Disconnect
-			printDebugMessage("Received empty buffer from client " + str(self.id) + ", disconnecting", 1)
+			printDebugMessage(f"Received empty buffer from client {self.id}, disconnecting", 1)
 			self.close()
 			return
 		data = self.buffer + sock_data
 		if options.allowedMessageLength > 0 and len(data) > options.allowedMessageLength:
-			printDebugMessage("Received too much data from client " + str(self.id) + ", disconnecting", 1)
+			printDebugMessage(f"Received too much data from client {self.id}, disconnecting", 1)
 			self.close()
 			return
 		if '\n' not in data:
@@ -495,7 +461,7 @@ class Client(object):
 		self.buffer = ""
 		while '\n' in data:
 			line, sep, data = data.partition('\n')
-			printDebugMessage("Protocol log, received from client " + str(self.id) + "\n" + line, 4)
+			printDebugMessage(f"Protocol log, received from client {self.id}\n{line}", 4)
 			self.parse(line)
 		self.buffer += data
 
@@ -511,7 +477,7 @@ class Client(object):
 		if 'type' not in parsed:
 			return
 		if self.password != "":
-			if len(list(self.server.clients.values()))==1:
+			if len(self.server.clients) == 1:
 				self.send(type="nvda_not_connected")
 			else:
 				self.send_to_others(**parsed)
@@ -524,15 +490,15 @@ class Client(object):
 		return dict(id=self.id, connection_type=self.connection_type)
 
 	def do_join(self, obj):
-		if 'channel' not in obj or not obj['channel']:
+		if not obj.get('channel'):
 			self.send(type='error', error='invalid_parameters')
 			self.canClose = True
 			return
 		if isinstance(self.server, Channel):
 			self.send(type="error", error="already_joined")
 			return
-		self.password = obj.get('channel', None)
-		if self.password not in list(self.server.channels.keys()):
+		self.password = obj['channel']
+		if self.password not in self.server.channels:
 			self.server.channels[self.password] = Channel(self.server, self.password)
 		self.server.remove_client(self)
 		self.server = self.server.channels[self.password]
@@ -550,12 +516,8 @@ class Client(object):
 		self.send_to_others(type='client_joined', user_id=self.id, client=self.as_dict())
 		if not self.server.is_alive():
 			self.server.start()
-		printDebugMessage("Client " + str(self.id) + " (" + str(self.connection_type) +") joined channel "
-			+ str(self.server.id)
-			+ " with client(s) "
-			+ (", ".join([str(i) for i in client_ids]) or "None")
-		, 3)
-
+		peers = ", ".join(map(str, client_ids)) or "None"
+		printDebugMessage(f"Client {self.id} ({self.connection_type}) joined channel {self.server.id} with client(s) {peers}", 3)
 
 	def do_protocol_version(self, obj):
 		version = obj.get('version')
@@ -571,26 +533,21 @@ class Client(object):
 			res = self.generate_key()
 		self.send(type='generate_key', key=res)
 		self.canClose = True
-		printDebugMessage("Client " + str(self.id) + " generated a key", 2)
+		printDebugMessage(f"Client {self.id} generated a key", 2)
 
 	def generate_key(self):
-		return "".join([random.choice(string.digits) for i in range(9)])
+		return "".join(secrets.choice(string.digits) for _ in range(9))
 
 	def check_key(self, key):
-		check = False
-		for v in list(self.server.channels.values()):
-			if v.password == key:
-				check = True
-				break
-		return check
+		return key in self.server.channels
 
 	def close(self):
 		try:
 			self.socket.shutdown(socket.SHUT_RDWR)
-		except:
+		except OSError:
 			printError()
 		self.socket.close()
-		printDebugMessage("Connection from " + self.address[0] + ", port " + str(self.address[1]) + " closed.", 1)
+		printDebugMessage(f"Connection from {self.address[0]}, port {self.address[1]} closed.", 1)
 		self.server.client_disconnected(self)
 
 	def send(self, type, origin=None, clients=None, client=None, **kwargs):
@@ -603,30 +560,29 @@ class Client(object):
 			if client:
 				msg['client'] = client
 		msgstr = json.dumps(msg)
-		printDebugMessage("Protocol log, sent to client " + str(self.id) + "\n" + msgstr, 4)
+		printDebugMessage(f"Protocol log, sent to client {self.id}\n{msgstr}", 4)
 		self.socket_send(msgstr + "\n")
 
 	def socket_send(self, msgstr):
-		self.sendLock.acquire()
-		self.buffer2 = self.buffer2 + msgstr
-		self.sendLock.release()
+		with self.sendLock:
+			self.buffer2 += msgstr
 
 	def confirmSend(self):
 		if self.buffer2 != "":
 			try:
-				self.socket.sendall(bytes(self.buffer2, "utf-8"))
+				self.socket.sendall(self.buffer2.encode("utf-8"))
 				self.buffer2 = ""
-			except:
-				printDebugMessage("Socket error in client " + str(self.id) + " while sending data", 0)
+			except (OSError, ValueError):
+				printDebugMessage(f"Socket error in client {self.id} while sending data", 0)
 				printError()
 				self.close()
 
 	def send_data_to_others(self, data):
 		try:
 			for c in self.server.clients.values():
-				if (c.password == self.password) & (c != self):
+				if c.password == self.password and c is not self:
 					c.socket_send(data)
-		except:
+		except Exception:
 			printDebugMessage("Error sending to others.", 0)
 			printError()
 			return
@@ -636,9 +592,9 @@ class Client(object):
 			origin = self.id
 		try:
 			for c in self.server.clients.values():
-				if (c.password == self.password) & (c != self):
+				if c.password == self.password and c is not self:
 					c.send(origin=origin, **obj)
-		except:
+		except Exception:
 			printDebugMessage("Error sending to others.", 0)
 			printError()
 			return
@@ -651,21 +607,21 @@ def startAndWait(service=False):
 	else:
 		try:
 			import signal
-			if system == 'Linux' or system == 'Windows' or system == 'Darwin' or system.startswith('CYGWIN') or system.startswith('MSYS'):
+			if system in ('Linux', 'Windows', 'Darwin') or system.startswith(('CYGWIN', 'MSYS')):
 				printDebugMessage("Configuring signal handlers", 2)
 				signal.signal(signal.SIGINT, sighandler)
 				signal.signal(signal.SIGTERM, sighandler)
 			else:
 				printDebugMessage("Warning: this server has not been tested on your platform. We don't have added signals handlers here to avoid errors. Probably you will have to kill the process manually to stop the server.", 0)
-		except:
+		except Exception:
 			printDebugMessage("Error setting handler for signals", 0)
 			printError()
 	serverThread = Server()
 	serverThread.start()
-	close_notifier.sendall(bytes('\n', "utf-8"))
+	close_notifier.sendall(b'\n')
 	try:
 		sleep(10)
-	except:
+	except Exception:
 		pass
 	if system == 'Linux':
 		# increase file descriptor limit
@@ -674,8 +630,8 @@ def startAndWait(service=False):
 		try:
 			soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 			resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
-			printDebugMessage("File descriptor limit has been increased to "+str(hard), 1)
-		except:
+			printDebugMessage(f"File descriptor limit has been increased to {hard}", 1)
+		except Exception:
 			printDebugMessage("Error while increasing file descriptor limits", 0)
 			printError()
 	while serverThread.running:  # Wait actively to catch system signals
@@ -689,7 +645,7 @@ def startAndWait(service=False):
 				if serverThread.running:  # The server is frozen
 					printDebugMessage("The server thread seems frozen, stopping the daemon.", 0)
 					break
-		except:
+		except Exception:
 			pass
 	serverThread.join(70)
 	close_listener.recv(16384)
@@ -706,7 +662,7 @@ if __name__ == "__main__":
 	if "debug" in sys.argv:
 		debug = True
 		startAndWait()
-	elif system == 'Linux' or system == 'Darwin' or system.startswith('MSYS'):
+	elif system in ('Linux', 'Darwin') or system.startswith('MSYS'):
 		import daemon
 
 		class serverDaemon(daemon.Daemon):
@@ -727,7 +683,7 @@ if __name__ == "__main__":
 				sys.exit(2)
 			sys.exit(0)
 		else:
-			print("usage: {program} start|stop|restart|kill [options]. Read the server documentation for more information.".format(program=sys.argv[0]))
+			print(f"usage: {sys.argv[0]} start|stop|restart|kill [options]. Read the server documentation for more information.")
 			sys.exit(2)
 	elif system == 'Windows':
 		import win32serviceutil
@@ -741,7 +697,7 @@ if __name__ == "__main__":
 			_svc_deps_ = []
 
 			def __init__(self, args):
-				win32serviceutil.ServiceFramework.__init__(self, args)
+				super().__init__(args)
 				self.hWaitStop = win32event.CreateEvent(None, 0, 0, None)
 
 			def SvcStop(self):
@@ -757,7 +713,7 @@ if __name__ == "__main__":
 			servicemanager.PrepareToHostSingle(NVDARemoteService)
 			try:
 				servicemanager.StartServiceCtrlDispatcher()
-			except:
+			except Exception:
 				win32serviceutil.usage()
 		else:
 			win32serviceutil.HandleCommandLine(NVDARemoteService)

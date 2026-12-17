@@ -1,8 +1,0 @@
-#!/bin/bash
-# Post removal script.
- # This script runs after removing the package 
-
-set -e
-systemctl daemon-reload
-set +e
-exit 0

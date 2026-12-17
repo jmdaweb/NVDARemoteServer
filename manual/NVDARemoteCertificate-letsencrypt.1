@@ -7,6 +7,8 @@ NVDARemoteCertificate-letsencrypt \- Prepare a Let's Encrypt certificate for NVD
 NVDARemoteCertificate-letsencrypt
 .SH DESCRIPTION
 NVDARemoteCertificate-letsencrypt can be used as a certbot hook which will run after renewing a certificate for a NVDA Remote server. Edit /usr/bin/NVDARemoteCertificate-letsencrypt with a text editor, change the domain variable, configure the hook on Certbot and enjoy! This script will automatically update /usr/share/NVDARemoteServer/server.pem after each renewal.
+.P
+Restart the server after the hook runs to load the renewed certificate.
 .SH OPTIONS
 No options are required.
 .SH SEE ALSO

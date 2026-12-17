@@ -8,7 +8,7 @@ The NVDA Remote Relay server is a multiplatform, free and open source server for
 
 Do you want to control several computers located inside your home from outside? You can't forward the tcp port 6837 for all of them, so this server is for you.
 
-This server is multiplatform, so you can install it under Windows, Mac and many Linux distributions, including Arch, Debian and Centos. If you have installed python 2.x or 3.x on your system, probably you will be able to run this server.
+The server runs on Windows, macOS and Linux. Running it from source requires Python 3.8 or later.
 
 ## Building
 
@@ -16,7 +16,7 @@ Building NVDA Remote Relay server is very easy. On most platforms, you only need
 
 ### Building for debian based distributions
 
-1. Navigate to the debian directory inside this repo (choose between standard Debian-based distributions, Debian without systemd (ideal for OpenVZ, Docker and other containers) and Debian legacy version for Python 2). If you run Debian versions later than Debian 9, or Ubuntu 15.04 and later, the Debian package is what you need.
+1. Open the `debian` directory if your system uses systemd, or `debian-non-systemd` otherwise. Both packages require `python3` version 3.8 or later.
 2. Ensure that the build.sh script can be executed: `chmod +x build.sh`
 3. Run the script: `./build.sh`
 4. Install the package: `dpkg -i NVDARemoteServer.deb`
@@ -29,7 +29,7 @@ To uninstall it keeping the configuration files, run `dpkg --remove nvda-remote-
 
 To build the rpm version, the rpmdevtools package is required. Install it using your package manager.
 
-1. Navigate to the RHEL9 or rpm-generic directory inside this repo. Use Generic package for all RPM-based distros. Use RHEL9 package for Alma Linux 9, Rocky Linux 9 or similar. It will require specifically Python 3.12, which is more recent than the provided python3 package.
+1. Use the `RHEL9` directory for AlmaLinux 9, Rocky Linux 9 or similar distributions. This package uses Python 3.13. For other RPM-based distributions, use `rpm-generic` with `python3` version 3.8 or later.
 2. Ensure that the build.sh script can be executed: `chmod +x build.sh`
 3. Run the script: `./build.sh`. The final rpm will be located at `~/rpmbuild/RPMS/noarch` directory.
 4. Install the package using rpm: `rpm -U NVDARemoteServer.rpm`
@@ -70,21 +70,18 @@ To uninstall it, run `NVDARemoteUninstall`
 
 ### Building for Windows
 
-You need one or multiple Python installations, depending on what you want to build. Install the x86 and x64 versions if you want to build the server for both architectures. Go to the [Python downloads page](https://www.python.org/downloads/) and choose:
+Install a standard [Python 3.8 or later](https://www.python.org/downloads/) build for your target architecture. Use Python 3.8.10 for Windows 7. To build both x86 and x64 binaries, install both versions and run the following commands with each interpreter.
 
-* Python 3.x (3.13.6 or later) if you want to take advantage of all the Python performance and security improvements. Please, don't use the experimental free-threading binary for building, at least for now.
-* Python 3.8.10 if you want to provide compatibility with Windows 7.
+Install Python for Windows Extensions (build 311 or later) with `python -m pip install pywin32`.
 
-You need also Python for Windows Extensions, build 311 or later. Install this package running `pip install pywin32` command.
+Install a packager for the same Python interpreter with `python -m pip install pyinstaller` or `python -m pip install cx-freeze`.
 
-Finally, you must install a packager in order to build the binary version. You can use Pyinstaller (install with `pip install pyinstaller`) or cx-freeze (install with `pip install cx-freeze`).
+Run the build command for your packager in the root folder of this repository.
 
-Once the build environment is ready, open a command prompt and navigate to the root folder of this repository, then:
+* For PyInstaller, run `python -m PyInstaller pyinstaller.spec`.
+* For cx_Freeze, run `python setup_windows_cxfreeze.py build`.
 
-* If you prefer pyinstaller, run: `pyinstaller pyinstaller.spec`.
-* If you prefer cx-freeze, run: `python setup_windows_cxfreeze.py build`.
-
-Note: if you build with several Python versions on the same machine, don't add python to the path environment variable during installation. Instead, use the Python launcher included with Python 3, or specify the full path to your python executable.
+If you have multiple Python installations, replace `python` in each command with the full path to the selected interpreter or use the Python launcher to select it.
 
 The binaries will be placed in the dist folder. For cx-freeze builds, the binaries will be placed in the build folder. If you build for multiple architectures, using multiple Python installations and packagers, remember saving the dist folder contents (in case of cx-freeze, the build folder) to another location before building again. To avoid conflicts, remove the build and dist directories after saving their contents.
 
@@ -316,7 +313,7 @@ It is strongly recommended that you create your own certificate before starting 
 
 The script takes no arguments. Follow the on-screen instructions to complete the process.
 
-The script will create a secp384r1 ecdsa private key and a certificate, and combine them in a single server.pem file. Once finished, it is recomended restarting the server if it's running.
+The script will create a secp384r1 ecdsa private key and a certificate, and combine them in a single server.pem file. If the server is running, restart it to load the new certificate.
 
 On Windows, a pre-built OpenSSL version is included in the server directory. You can run NVDARemoteCertificate.cmd to create a certificate.
 
@@ -347,7 +344,7 @@ You can test your changes in debugging mode before modifying the configuration f
 * `--motd=string`: specify the message of the day displayed to all clients when they join a channel. Enclose the message between quotes. A warning message will be appended to the provided string if loglevel is set to 4, or displayed alone if no message is given.
 * `--motd_force_display=integer`: display the message of the day even if it has not changed since last time the client joined a channel. 0 means do not force display, 1 means force display. This option is ignored when loglevel is set to 4 or above. In this case, the message is always displayed.
 * `--includeTracebacks=integer`: display Python tracebacks when exceptions are raised. 0 means do not display tracebacks, 1 means display tracebacks.
-* `--allowedMessageLength=integer`: defines maximum allowed length, in characters, for incoming client messages. 0 means no limit.  Note that characters may have different lengths depending on the Python version and encoding used.
+* `--allowedMessageLength=integer` limits the length of incoming client messages in Unicode code points. Set it to 0 for no limit.
 * `--timeout=float`: defines the maximum time, in seconds, that a client can be connected without negotiating a SSL connection before an exception is raised.
 * `--ping_time=integer`: specifies the ping interval, in seconds, for all connected clients.
 * `--configfile=path`: read config file from path. All the previous options can be edited in the configuration file.
@@ -359,7 +356,9 @@ Note: the command line arguments override the supplied ones in the configuration
 You can use your Let's Encrypt certificate with this server. However, the server runs by default with a non-privileged user, so it won't be able to read the required files from the default location. You can proceed in two ways:
 
 1. Copy privkey.pem and fullchain.pem to a readable location. Then, edit the configuration file and update the certfile and keyfile settings. You can follow this procedure also in Docker containers by copying certificate and private key to the data volume.
-2. Use the provided Let's Encrypt sample hook. Edit the `NVDARemoteCertificate-letsencrypt` file, update the domain name, make it executable, and place it in `/etc/letsencrypt/renewal-hooks/post`. No extra steps are required. The certificate will be available for the server immediately after each renewal.
+2. Use the provided Let's Encrypt sample hook. Edit the `NVDARemoteCertificate-letsencrypt` file, update the domain name, make it executable, and place it in `/etc/letsencrypt/renewal-hooks/post`. The hook updates `server.pem` after each renewal.
+
+Restart the server after updating the certificate so it loads the new files. If you automate renewals, schedule the restart after the files have been copied.
 
 On NixOS, if you obtain the certificate with `security.acme`, point the module to it and restart the service after each renewal:
 
@@ -387,17 +386,9 @@ If you want to disable it, follow these steps:
 
 Caution! Disabling system integrity protection is a security risk. To enable it back, run `csrutil enable` in recovery mode.
 
-### Problems with the server in OpenVZ or Docker containers
+### Installing in containers without systemd
 
-If you run a Debian 8, RHEL 7 or RHEL 8 based OpenVZ or Docker container, don't install the Debian 8 or RHEL packages. They will fail and leave the installation in a bad state. In these containers, Systemd produces errors because it can't connect directly to the kernel.
-
-Solution: install Debian 7 or RHL 6 package instead, or run systemd in a privileged container.
-
-### Problems installing the Debian 8 package when systemd-sysv is not installed
-
-Sometimes, calling systemctl causes an error because systemd is not running (for example, after upgrading from Debian 7 to Debian 8). As a consequence, the server package is not installed.
-
-Solution: systemd-sysv is required to install this package. If you tried installing it, run apt -f install or apt-get -f install. Then, reboot your computer. Finally, run dpkg --configure nvda-remote-server.
+The standard Debian and RPM packages use systemd to manage the server. For a Debian-based container without systemd, use the `debian-non-systemd` package with Python 3.8 or later. For Docker, you can also use the [Docker image](#building-the-docker-image).
 
 ### Installing on Mac os x Sierra and later
 

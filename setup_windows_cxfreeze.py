@@ -1,20 +1,13 @@
-# -*- coding: utf-8 -*-
-from cx_Freeze import setup, Executable
-import platform
-import sys
+import struct
 from glob import glob
+
+from cx_Freeze import setup, Executable
 
 
 def get_data():
 	data = ["server.pem", "windows/service_manager.cmd", "windows/debug.cmd", "windows/NVDARemoteCertificate.cmd", "NVDARemoteServer.conf"]
-	if platform.architecture()[0][:2] == "32" and sys.version.startswith("2"):
-		return data + ["windows/msvc32/openssl.exe", "windows/msvc32/openssl.cnf"]
-	elif platform.architecture()[0][:2] == "64" and sys.version.startswith("2"):
-		return data + ["windows/msvc64/openssl.exe", "windows/msvc64/openssl.cnf"]
-	elif platform.architecture()[0][:2] == "32" and sys.version.startswith("3"):
-		return data + glob("windows/msvc32_py3/*")
-	elif platform.architecture()[0][:2] == "64" and sys.version.startswith("3"):
-		return data + glob("windows/msvc64_py3/*")
+	bits = struct.calcsize("P") * 8
+	return data + glob(f"windows/msvc{bits}_py3/*")
 
 
 build_exe_options = {
@@ -39,6 +32,6 @@ if __name__ == '__main__':
 			'build_exe': build_exe_options,
 		},
 		executables=[
-			Executable("server.py", targetName="NVDARemoteServer.exe")
+			Executable("server.py", target_name="NVDARemoteServer")
 		]
 	)

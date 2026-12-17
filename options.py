@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
+import os
 import platform
 import sys
-import os
+
 # global variables
 configfile = None
 interface = ""
@@ -25,89 +25,64 @@ def setup():
 	global configfile, pidfile, logfile, certfile, motd, motd_force_display
 	# set default arguments
 	system = platform.system()
-	if system=='Linux':
+	if system == 'Linux':
 		pidfile = "/run/NVDARemoteServer/NVDARemoteServer.pid"
-	elif system == 'Darwin' or system.startswith('MSYS') or system.startswith('CYGWIN'):
+	elif system == 'Darwin' or system.startswith(('MSYS', 'CYGWIN')):
 		pidfile = "/var/run/NVDARemoteServer.pid"
-	if system == 'Linux' or system == 'Darwin' or system.startswith('MSYS') or system.startswith('CYGWIN'):
+	if system in ('Linux', 'Darwin') or system.startswith(('MSYS', 'CYGWIN')):
 		logfile = "/var/log/NVDARemoteServer/NVDARemoteServer.log"
 		configfile = "/etc/NVDARemoteServer.conf"
 		certfile = "/usr/share/NVDARemoteServer/server.pem"
 	else:
-		if hasattr(sys, 'frozen'):
-			logfile = os.path.join(os.path.abspath(os.path.dirname(sys.executable)), "NVDARemoteServer.log")
-			configfile = os.path.join(os.path.abspath(os.path.dirname(sys.executable)), "NVDARemoteServer.conf")
-			certfile = os.path.join(sys.prefix, 'server.pem')
-		else:
-			logfile = os.path.join(os.path.abspath(os.path.dirname(__file__)), "NVDARemoteServer.log")
-			configfile = os.path.join(os.path.abspath(os.path.dirname(__file__)), "NVDARemoteServer.conf")
-			certfile = os.path.join(os.path.abspath(os.path.dirname(__file__)), 'server.pem')
+		frozen = getattr(sys, 'frozen', False)
+		directory = os.path.dirname(os.path.abspath(sys.executable if frozen else __file__))
+		logfile = os.path.join(directory, "NVDARemoteServer.log")
+		configfile = os.path.join(directory, "NVDARemoteServer.conf")
+		certfile = os.path.join(sys.prefix if frozen else directory, 'server.pem')
 	arguments = parseArguments()
-	if "configfile" in list(arguments.keys()):
-		configfile = arguments['configfile']
-	config = {}
+	configfile = arguments.get('configfile', configfile)
 	try:
 		config = readConfig()
-	except:
+	except (OSError, ValueError):
 		print("Can't open the configuration file, using default or commandline values")
-	for k, v in config.items():
-		setattr(sys.modules[__name__], k, v)
-	# the command line arguments are parsed after the configfile. They take priority over the options in the file
-	for k, v in arguments.items():
-		setattr(sys.modules[__name__], k, v)
+		config = {}
+	# Command line arguments take priority over the configuration file.
+	config.update(arguments)
+	for name, value in config.items():
+		setattr(sys.modules[__name__], name, value)
 	if loglevel > 3:
 		motd = "Warning! This server is running with the maximum allowed log level. All your activity is being recorded inside a log file. " + motd
 		motd_force_display = True
 	validate()
 
+
 def parseArguments():
-	options = {}
-	for arg in sys.argv:
-		if arg.startswith("--"):
-			option = arg.split("=")
-			try:
-				option[0] = option[0].replace("--", "")
-				if option[0] in ["port", "port6", "loglevel", "allowedMessageLength", "ping_time"]:
-					option[1] = int(option[1])
-				if option[0] == "timeout":
-					option[1] = float(option[1])
-					if option[1] < 5.0:
-						option[1] = 5.0
-				if option[0] in ['motd_force_display', 'includeTracebacks']:
-					option[1] = bool(int(option[1]))
-				if option[0] == 'motd':
-					if len(option) > 2:
-						option[1] = '='.join(option[1:])
-				options[option[0]] = option[1]
-			except:
-				pass
-	return options
+	return _parse_options(arg[2:] for arg in sys.argv if arg.startswith("--"))
 
 
 def readConfig():
-	options = {}
 	with open(configfile, encoding="utf-8") as f:
-		lines = f.read().split("\n")
+		return _parse_options(line.rstrip("\n") for line in f if not line.startswith("#"))
+
+
+def _parse_options(lines):
+	options = {}
 	for line in lines:
-		if line.startswith("#") or line == "":
+		name, separator, value = line.partition("=")
+		if not separator:
 			continue
-		option = line.split("=")
 		try:
-			if option[0] in ["port", "port6", "loglevel", "allowedMessageLength", "ping_time"]:
-				option[1] = int(option[1])
-			if option[0] == "timeout":
-				option[1] = float(option[1])
-				if option[1] < 5.0:
-					option[1] = 5.0
-			if option[0] in ['motd_force_display', 'includeTracebacks']:
-				option[1] = bool(int(option[1]))
-			if option[0] == 'motd':
-				if len(option) > 2:
-					option[1] = '='.join(option[1:])
-			options[option[0]] = option[1]
-		except:
-			pass
+			if name in {"port", "port6", "loglevel", "allowedMessageLength", "ping_time"}:
+				value = int(value)
+			elif name == "timeout":
+				value = max(float(value), 5.0)
+			elif name in {"motd_force_display", "includeTracebacks"}:
+				value = bool(int(value))
+		except ValueError:
+			continue
+		options[name] = value
 	return options
+
 
 def validate():
 	# This function checks some settings. If a wrong value is found, it is replaced by its default.

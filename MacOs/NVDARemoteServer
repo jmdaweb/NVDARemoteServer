@@ -17,7 +17,7 @@ status)
 	fi
 	;;
 *)
-	python -B /usr/share/NVDARemoteServer/server.py $*
+	python3 -B /usr/share/NVDARemoteServer/server.py $*
 	;;
 esac
 fi

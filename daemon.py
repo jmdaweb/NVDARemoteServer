@@ -1,23 +1,23 @@
-# -*- coding: utf-8 -*-
-import sys
-import os
-import time
 import atexit
+import os
+import sys
+import time
+from pathlib import Path
 from signal import SIGTERM, SIGKILL
 
 
-class Daemon(object):
+class Daemon:
 	"""
 	A generic daemon class.
-	
+
 	Usage: subclass the Daemon class and override the run() method
 	"""
 	def __init__(self, pidfile, stdin='/dev/null', stdout='/dev/null', stderr='/dev/null'):
 		self.stdin = stdin
 		self.stdout = stdout
 		self.stderr = stderr
-		self.pidfile = pidfile
-	
+		self.pidfile = Path(pidfile)
+
 	def daemonize(self):
 		"""
 		do the UNIX double-fork magic, see Stevens' "Advanced
@@ -30,7 +30,7 @@ class Daemon(object):
 				# exit first parent
 				sys.exit(0)
 		except OSError as e:
-			sys.stderr.write("fork #1 failed: {code} ({msg})\n".format(code=e.errno, msg=e.strerror))
+			sys.stderr.write(f"fork #1 failed: {e.errno} ({e.strerror})\n")
 			sys.exit(1)
 		# decouple from parent environment
 		os.chdir("/")
@@ -43,114 +43,68 @@ class Daemon(object):
 				# exit from second parent
 				sys.exit(0)
 		except OSError as e:
-			sys.stderr.write("fork #2 failed: {code} ({msg})\n".format(code=e.errno, msg=e.strerror))
+			sys.stderr.write(f"fork #2 failed: {e.errno} ({e.strerror})\n")
 			sys.exit(1)
 		# redirect standard file descriptors
 		sys.stdout.flush()
 		sys.stderr.flush()
-		si = open(self.stdin, 'r')
-		so = open(self.stdout, 'a+')
-		# http://bugs.python.org/issue17404
-		se = open(self.stderr, 'a+', buffering=1)
-		os.dup2(si.fileno(), sys.stdin.fileno())
-		os.dup2(so.fileno(), sys.stdout.fileno())
-		os.dup2(se.fileno(), sys.stderr.fileno())
-		si.close()
-		so.close()
-		se.close()
+		with open(self.stdin) as si, open(self.stdout, 'a+') as so, open(self.stderr, 'a+', buffering=1) as se:
+			os.dup2(si.fileno(), sys.stdin.fileno())
+			os.dup2(so.fileno(), sys.stdout.fileno())
+			os.dup2(se.fileno(), sys.stderr.fileno())
 		# write pidfile
-		atexit.register(self.delpid)
-		pid = str(os.getpid())
 		try:
-			file = open(self.pidfile, 'w+')
-		except:
-			print("Can't open file '{file}' for writing. Perhaps the config is broken. If this instance is started by a service manager such as systemd or open-rc it might have consequences!".format(file=self.pidfile))
+			self.pidfile.write_text(f"{os.getpid()}\n", encoding="ascii")
+		except OSError:
+			print(f"Can't open file '{self.pidfile}' for writing. Perhaps the config is broken. If this instance is started by a service manager such as systemd or open-rc it might have consequences!")
 			return
-		file.write("{id}\n".format(id=pid))
-		file.close()
+		atexit.register(self.delpid)
 
 	def delpid(self):
-		os.remove(self.pidfile)
+		self.pidfile.unlink(missing_ok=True)
+
+	def _read_pid(self):
+		try:
+			return int(self.pidfile.read_text(encoding="ascii"))
+		except FileNotFoundError:
+			return None
+		except (OSError, ValueError) as err:
+			sys.exit(f"Cannot read pidfile {self.pidfile}: {err}")
 
 	def start(self):
 		"""
 		Start the daemon
 		"""
-		# Check for a pidfile to see if the daemon already runs
-		try:
-			pf = open(self.pidfile, 'r')
-			pid = int(pf.read().strip())
-			pf.close()
-		except IOError:
-			pid = None
-		if pid:
-			message = "pidfile {pidfile} already exist. Daemon already running?\n"
-			sys.stderr.write(message.format(pidfile=self.pidfile))
+		if self._read_pid():
+			sys.stderr.write(f"pidfile {self.pidfile} already exists. Daemon already running?\n")
 			sys.exit(1)
-		
-		# Start the daemon
+
 		self.daemonize()
 		self.run()
 
 	def stop(self):
-		"""
-		Stop the daemon
-		"""
-		# Get the pid from the pidfile
-		try:
-			pf = open(self.pidfile, 'r')
-			pid = int(pf.read().strip())
-			pf.close()
-		except IOError:
-			pid = None
-		if not pid:
-			message = "pidfile {pidfile} does not exist. Daemon not running?\n"
-			sys.stderr.write(message.format(pidfile=self.pidfile))
-			return  # not an error in a restart
-
-		# Try killing the daemon process
-		try:
-			while 1:
-				os.kill(pid, SIGTERM)
-				time.sleep(0.1)
-		except OSError as err:
-			err = str(err)
-			if err.find("No such process") > 0:
-				if os.path.exists(self.pidfile):
-					os.remove(self.pidfile)
-			else:
-				print(str(err))
-				sys.exit(1)
+		"""Stop the daemon."""
+		self._terminate(SIGTERM)
 
 	def kill(self):
-		"""
-		Force kill of daemon
-		"""
-		# Get the pid from the pidfile
-		try:
-			pf = open(self.pidfile, 'r')
-			pid = int(pf.read().strip())
-			pf.close()
-		except IOError:
-			pid = None
+		"""Force the daemon to stop."""
+		self._terminate(SIGKILL)
+
+	def _terminate(self, sig):
+		pid = self._read_pid()
 		if not pid:
-			message = "pidfile {pidfile} does not exist. Daemon not running?\n"
-			sys.stderr.write(message.format(self.pidfile))
+			sys.stderr.write(f"pidfile {self.pidfile} does not exist. Daemon not running?\n")
 			return  # not an error in a restart
 
-		# Try killing the daemon process
 		try:
-			while 1:
-				os.kill(pid, SIGKILL)
+			while True:
+				os.kill(pid, sig)
 				time.sleep(0.1)
+		except ProcessLookupError:
+			self.delpid()
 		except OSError as err:
-			err = str(err)
-			if err.find("No such process") > 0:
-				if os.path.exists(self.pidfile):
-					os.remove(self.pidfile)
-			else:
-				print(str(err))
-				sys.exit(1)
+			print(err)
+			sys.exit(1)
 
 	def restart(self):
 		"""

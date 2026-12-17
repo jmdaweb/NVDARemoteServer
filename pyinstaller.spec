@@ -1,11 +1,11 @@
 # -*- mode: python -*-
-import sys
-import platform
-block_cipher = None
-arch = platform.architecture()[0][:2] + "_py3"
-libs = [("windows/msvc" + arch + "/*.dll", ".")]
+import struct
 
-a = Analysis(['server.py'], pathex=[], binaries=libs, datas=[("windows/*.cmd", "."), ("windows/msvc" + arch + "/openssl*", "."), ("server.pem", "."), ("NVDARemoteServer.conf", ".")], hiddenimports=["win32timezone"], hookspath=[], runtime_hooks=[], excludes=[], win_no_prefer_redirects=False, win_private_assemblies=False, cipher=block_cipher, optimize=2)
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+bits = struct.calcsize("P") * 8
+runtime = f"windows/msvc{bits}_py3"
+libs = [(f"{runtime}/*.dll", ".")]
+
+a = Analysis(['server.py'], binaries=libs, datas=[("windows/*.cmd", "."), (f"{runtime}/openssl*", "."), ("server.pem", "."), ("NVDARemoteServer.conf", ".")], hiddenimports=["win32timezone"], optimize=2)
+pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, exclude_binaries=True, name='NVDARemoteServer', debug=False, strip=False, upx=False, console=True, contents_directory=".")
-coll = COLLECT(exe, a.binaries, a.zipfiles, a.datas, strip=False, upx=False, name='NVDARemoteServer')
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='NVDARemoteServer')
